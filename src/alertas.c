@@ -1,30 +1,63 @@
 #include <errno.h>
+#include <stdio.h>
+#include <unistd.h>
 #include "alertas.h"
 
-pid_t alerta_eleger(const MemoriaPartilhada *memoria, pid_t origem)
+/* A eleição é efetuada sob o semáforo, excluindo sempre a origem. */
+pid_t alerta_eleger(const MemoriaPartilhada *m, pid_t origem)
 {
-    /* TODO(I): percorrer postos e escolher menor PID ativo diferente da origem.
-     * A eleição deve decorrer sob proteção do mutex. */
-    (void)memoria; (void)origem;
-    errno = ENOSYS;
-    return -1;
+    pid_t eleito = -1;
+    for (size_t i = 0; i < m->n; i++) {
+        Posto p = m->postos[i];
+        if (p.estado == POSTO_ATIVO && p.pid > 0 && p.pid != origem &&
+            (eleito == -1 || p.pid < eleito)) eleito = p.pid;
+    }
+    return eleito;
 }
 
-int alerta_registar(MemoriaPartilhada *memoria, size_t indice, TipoAlerta tipo)
+/* Estado e evento são alterados na mesma secção crítica. */
+int alerta_registar(MemoriaPartilhada *m, size_t i, TipoAlerta tipo)
 {
-    /* TODO(I): atualizar estado e enfileirar evento atomicamente.
-     * Não sobrescrever eventos quando a fila estiver cheia. */
-    (void)memoria; (void)indice; (void)tipo;
-    errno = ENOSYS;
-    return -1;
+    if (i >= m->n) { errno = EINVAL; return -1; }
+    if (sem_wait(&m->mutex) == -1) return -1;
+    int resultado = 0;
+    if (m->quantidade == MAX_EVENTOS) { errno = ENOSPC; resultado = -1; }
+    else {
+        size_t pos = (m->inicio + m->quantidade) % MAX_EVENTOS;
+        m->eventos[pos] = (EventoAlerta){m->postos[i].pid, tipo};
+        m->quantidade++;
+        m->postos[i].estado = tipo == ALERTA_ENTRADA ? POSTO_MANUTENCAO : POSTO_ATIVO;
+    }
+    int erro = errno;
+    if (sem_post(&m->mutex) == -1) return -1;
+    errno = erro;
+    return resultado;
 }
 
-int alertas_processar(MemoriaPartilhada *memoria, int fd_alertas)
+/* O FIFO é não bloqueante. Uma escrita curta e atómica sob o semáforo
+ * permite confirmar o envio sem duplicação nem reserva abandonada.
+ * Eventos sem irmão elegível permanecem na fila; outros podem avançar. */
+int alertas_processar(MemoriaPartilhada *m, int fd)
 {
-    /* TODO(I): eleger, reservar e enviar evento pelo irmão ativo.
-     * Evitar duplicados e bloqueio no mutex durante I/O; tratar EAGAIN/EPIPE.
-     * Se não houver irmão elegível, conservar o evento pendente. */
-    (void)memoria; (void)fd_alertas;
-    errno = ENOSYS;
-    return -1;
+    if (sem_wait(&m->mutex) == -1) return -1;
+    int resultado = 0;
+    for (size_t i = 0; i < m->quantidade; i++) {
+        EventoAlerta e = m->eventos[(m->inicio+i)%MAX_EVENTOS];
+        if (alerta_eleger(m, e.origem) != getpid()) continue;
+        char msg[MAX_ALERTA];
+        int n = snprintf(msg, sizeof msg, "Aviso: O posto %ld %s manutenção.\n",
+                         (long)e.origem, e.tipo == ALERTA_ENTRADA ? "entrou em" : "terminou a");
+        if (n < 0 || (size_t)n >= sizeof msg) { errno = EOVERFLOW; resultado = -1; break; }
+        ssize_t escritos = write(fd, msg, (size_t)n);
+        if (escritos == -1 && (errno == EAGAIN || errno == EINTR)) break;
+        if (escritos != n) { if (escritos >= 0) errno = EIO; resultado = -1; break; }
+        for (size_t j = i; j + 1 < m->quantidade; j++)
+            m->eventos[(m->inicio+j)%MAX_EVENTOS] = m->eventos[(m->inicio+j+1)%MAX_EVENTOS];
+        m->quantidade--;
+        break;
+    }
+    int erro = errno;
+    if (sem_post(&m->mutex) == -1) return -1;
+    errno = erro;
+    return resultado;
 }
