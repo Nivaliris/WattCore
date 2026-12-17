@@ -3,8 +3,12 @@
 
 double energia_amostra(int potencia_kw, double segundos, double fator)
 {
-    /* TODO(Pedro): validar argumentos e implementar P * segundos / 3600 * F. */
-    (void)potencia_kw; (void)segundos; (void)fator;
-    errno = ENOSYS;
-    return -1.0;
+    // Validar argumentos
+    if (potencia_kw <= 0 || segundos < 0 || fator < 0) {
+        errno = EINVAL;
+        return -1.0;
+    }
+
+    // Calcular energia
+    return potencia_kw * (segundos / 3600.0) * fator;
 }
