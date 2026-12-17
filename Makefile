@@ -18,5 +18,7 @@ build/%.o: src/%.c
 -include $(GESTOR_OBJ:.o=.d) $(SIM_OBJ:.o=.d)
 test: all
 	sh tests/test_cli.sh
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/test_gestor.c src/gestor.c src/energia.c $(LDLIBS) -lm -o build/test_gestor
+	./build/test_gestor
 clean:
 	rm -rf build $(GESTOR) $(SIMULADOR)

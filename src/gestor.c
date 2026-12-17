@@ -59,15 +59,13 @@ static void fechar_janela(JanelaPotencia *janela)
     if (tempo_decorrido(janela->inicio, agora) >=
         INTERVALO_AMOSTRA_SEG) {
 
-        if (janela->amostras > 0) {
-            printf("[WattCore] Potencia total recebida: %.2f kW\n",
-                   janela->potencia);
-            fflush(stdout);
-        }
+        printf("[WattCore] Potencia total recebida: %.2f kW\n",
+               janela->potencia);
+        fflush(stdout);
 
         janela->potencia = 0.0;
         janela->amostras = 0;
-        janela->iniciado = 0;
+        janela->inicio = agora;
     }
 }
 
@@ -106,8 +104,10 @@ static int garantir_fifo(const char *caminho, int *criado)
     *criado = 0;
 
     if (lstat(caminho, &info) == 0) {
-        if (S_ISFIFO(info.st_mode))
+        if (S_ISFIFO(info.st_mode) && info.st_uid == geteuid()) {
+            *criado = 1;
             return 0;
+        }
 
         errno = EEXIST;
         return -1;
@@ -123,8 +123,11 @@ static int garantir_fifo(const char *caminho, int *criado)
 
     if (errno == EEXIST &&
         lstat(caminho, &info) == 0 &&
-        S_ISFIFO(info.st_mode))
+        S_ISFIFO(info.st_mode) &&
+        info.st_uid == geteuid()) {
+        *criado = 1;
         return 0;
+    }
 
     return -1;
 }
@@ -410,6 +413,11 @@ int gestor_executar(double fator)
 
     sinal_term_instalado = 1;
 
+    if (clock_gettime(CLOCK_MONOTONIC, &janela.inicio) == -1)
+        goto falha;
+
+    janela.iniciado = 1;
+
     printf("[WattCore] Gestor iniciado. Fator temporal: %.2f\n", fator);
 
     /* Ciclo principal de monitorização. */
@@ -495,7 +503,7 @@ limpeza:
     fechar_descritor(&dados_r, "close dados_r", &resultado);
     fechar_descritor(&alertas_r, "close alertas_r", &resultado);
 
-    /* Remove apenas os FIFOs criados nesta execução. */
+    /* Remove também FIFOs válidos deixados por execuções anteriores. */
     if (criado_dados && unlink(FIFO_CARREGAMENTO) == -1) {
         perror("unlink FIFO_CARREGAMENTO");
         resultado = EXIT_FAILURE;
@@ -510,69 +518,3 @@ limpeza:
 
     return resultado;
 }
-
-/*#ifdef TEST_GESTOR
-
-#include <assert.h>
-
-/* Testa o cálculo de energia. #1#
-static void testar_energia(void)
-{
-    errno = 0;
-
-    double energia = energia_amostra(100, 60.0, 1440.0);
-
-    assert(fabs(energia - 2400.0) < 0.000001);
-
-    errno = 0;
-
-    energia = energia_amostra(0, 60.0, 1440.0);
-
-    assert(energia == -1.0);
-    assert(errno == EINVAL);
-
-    printf("[TESTE] Calculo de energia: OK\n");
-}
-
-/* Testa o processamento de mensagens do gestor. #1#
-static void testar_gestor(void)
-{
-    double total = 0.0;
-    JanelaPotencia janela = {0};
-
-    char primeira[] = "100";
-    char segunda[] = "200";
-    char invalida[] = "abc";
-
-    assert(processar_linha(
-        primeira, 0, 1440.0, &total, &janela
-    ) == 0);
-
-    assert(processar_linha(
-        segunda, 0, 1440.0, &total, &janela
-    ) == 0);
-
-    assert(fabs(janela.potencia - 300.0) < 0.000001);
-
-    double total_anterior = total;
-
-    assert(processar_linha(
-        invalida, 0, 1440.0, &total, &janela
-    ) == 0);
-
-    assert(total == total_anterior);
-
-    printf("[TESTE] Gestor: OK\n");
-}
-
-int main(void)
-{
-    testar_energia();
-    testar_gestor();
-
-    printf("\nTodos os testes passaram.\n");
-
-    return EXIT_SUCCESS;
-}
-
-#endif*/
