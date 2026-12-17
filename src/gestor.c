@@ -13,6 +13,7 @@
 #include <limits.h>
 #include <ctype.h>
 #include <math.h>
+#include <time.h>
 
 #include "common.h"
 #include "gestor.h"
@@ -24,15 +25,80 @@
 
 static volatile sig_atomic_t terminar = 0;
 
-/* O handler apenas altera uma flag. */
+typedef struct {
+    double potencia;
+    size_t amostras;
+    struct timespec inicio;
+    int iniciado;
+} JanelaPotencia;
+
+/* Trata os sinais de encerramento. */
 static void tratar_sinal(int sinal)
 {
     (void)sinal;
     terminar = 1;
 }
 
-/* Verifica se o caminho existe e se é realmente um FIFO.
-   Se não existir, cria-o e regista que pertence ao gestor. */
+/* Calcula o tempo decorrido. */
+static double tempo_decorrido(struct timespec inicio,
+                              struct timespec fim)
+{
+    return (fim.tv_sec - inicio.tv_sec) +
+           (fim.tv_nsec - inicio.tv_nsec) / 1e9;
+}
+
+/* Fecha a janela de potência quando termina o intervalo. */
+static void fechar_janela(JanelaPotencia *janela)
+{
+    struct timespec agora;
+
+    if (!janela->iniciado ||
+        clock_gettime(CLOCK_MONOTONIC, &agora) == -1)
+        return;
+
+    if (tempo_decorrido(janela->inicio, agora) >=
+        INTERVALO_AMOSTRA_SEG) {
+
+        if (janela->amostras > 0) {
+            printf("[WattCore] Potencia total recebida: %.2f kW\n",
+                   janela->potencia);
+            fflush(stdout);
+        }
+
+        janela->potencia = 0.0;
+        janela->amostras = 0;
+        janela->iniciado = 0;
+    }
+}
+
+/* Adiciona potência à janela atual. */
+static int adicionar_potencia(JanelaPotencia *janela, double potencia)
+{
+    struct timespec agora;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &agora) == -1)
+        return -1;
+
+    fechar_janela(janela);
+
+    if (!janela->iniciado) {
+        janela->inicio = agora;
+        janela->iniciado = 1;
+    }
+
+    if (!isfinite(janela->potencia + potencia)) {
+        errno = ERANGE;
+        return -1;
+    }
+
+    janela->potencia += potencia;
+    janela->amostras++;
+
+    return 0;
+}
+
+/* Verifica se o caminho existe e se é um FIFO.
+   Cria o FIFO apenas quando ainda não existe. */
 static int garantir_fifo(const char *caminho, int *criado)
 {
     struct stat info;
@@ -55,24 +121,36 @@ static int garantir_fifo(const char *caminho, int *criado)
         return 0;
     }
 
-    /* Outro processo pode ter criado o caminho entretanto. */
-    if (errno == EEXIST) {
-        if (lstat(caminho, &info) == 0 && S_ISFIFO(info.st_mode))
-            return 0;
-
-        errno = EEXIST;
-    }
+    if (errno == EEXIST &&
+        lstat(caminho, &info) == 0 &&
+        S_ISFIFO(info.st_mode))
+        return 0;
 
     return -1;
 }
 
-/* Interpreta uma linha completa recebida de um FIFO. */
-static int processar_linha(
-    char *linha,
-    int alerta,
-    double fator,
-    double *total
-)
+/* Abre um FIFO sem bloquear. */
+static int abrir_fifo(const char *caminho, int *leitura, int *escrita)
+{
+    *leitura = open(caminho, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+
+    if (*leitura == -1)
+        return -1;
+
+    *escrita = open(caminho, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+
+    if (*escrita == -1) {
+        close(*leitura);
+        *leitura = -1;
+        return -1;
+    }
+
+    return 0;
+}
+
+/* Processa uma mensagem completa. */
+static int processar_linha(char *linha, int alerta, double fator,
+                           double *total, JanelaPotencia *janela)
 {
     if (alerta) {
         if (*linha != '\0') {
@@ -90,16 +168,16 @@ static int processar_linha(
 
     if (fim == linha || errno == ERANGE ||
         potencia <= 0 || potencia > INT_MAX) {
-        errno = EPROTO;
-        return -1;
+        fprintf(stderr, "[WattCore] Potencia invalida ignorada.\n");
+        return 0;
     }
 
     while (isspace((unsigned char)*fim))
         fim++;
 
     if (*fim != '\0') {
-        errno = EPROTO;
-        return -1;
+        fprintf(stderr, "[WattCore] Potencia invalida ignorada.\n");
+        return 0;
     }
 
     double energia = energia_amostra(
@@ -109,68 +187,74 @@ static int processar_linha(
     );
 
     if (energia < 0.0 || !isfinite(energia)) {
-        if (errno == 0)
-            errno = ERANGE;
-        return -1;
+        fprintf(stderr, "[WattCore] Amostra invalida ignorada.\n");
+        return 0;
     }
 
     double novo_total = *total + energia;
 
     if (!isfinite(novo_total)) {
-        errno = ERANGE;
-        return -1;
+        fprintf(stderr, "[WattCore] Energia invalida ignorada.\n");
+        return 0;
     }
+
+    if (adicionar_potencia(janela, (double)potencia) == -1)
+        return -1;
 
     *total = novo_total;
 
-    printf(
-        "[WattCore] Potencia: %ld kW | "
-        "Energia: %.6f kWh_sim | "
-        "Total: %.6f kWh_sim\n",
-        potencia,
-        energia,
-        *total
-    );
+    printf("[WattCore] Energia da amostra: %.6f kWh_sim | "
+           "Total: %.6f kWh_sim\n", energia, *total);
 
     fflush(stdout);
 
     return 0;
 }
 
-/* Reconstrói linhas completas, mesmo quando read() recebe
-   apenas uma parte da mensagem ou várias mensagens juntas. */
+/* Reconstrói mensagens completas a partir dos blocos recebidos. */
 static int reconstruir_linhas(
     const char *dados,
     size_t quantidade,
     char *linha,
     size_t capacidade,
     size_t *usado,
+    int *descartar,
     int alerta,
     double fator,
-    double *total
+    double *total,
+    JanelaPotencia *janela
 )
 {
     for (size_t i = 0; i < quantidade; i++) {
 
         if (dados[i] == '\n') {
 
+            if (*descartar) {
+                fprintf(stderr, "[WattCore] Linha demasiado grande ignorada.\n");
+                *descartar = 0;
+                *usado = 0;
+                continue;
+            }
+
             if (*usado > 0 && linha[*usado - 1] == '\r')
                 (*usado)--;
 
             linha[*usado] = '\0';
 
-            if (processar_linha(linha, alerta, fator, total) == -1)
+            if (processar_linha(linha, alerta, fator,
+                                total, janela) == -1)
                 return -1;
 
             *usado = 0;
         }
+        else if (*descartar) {
+            continue;
+        }
+        else if (dados[i] == '\0' || *usado + 1 >= capacidade) {
+            *descartar = 1;
+            *usado = 0;
+        }
         else {
-
-            if (*usado + 1 >= capacidade) {
-                errno = EOVERFLOW;
-                return -1;
-            }
-
             linha[*usado] = dados[i];
             (*usado)++;
         }
@@ -179,18 +263,18 @@ static int reconstruir_linhas(
     return 0;
 }
 
-/* Lê um bloco de um FIFO e envia-o para o reconstrutor.
-   Um descritor auxiliar de escrita evita EOF contínuo quando
-   todos os produtores desligam temporariamente. */
+/* Lê um bloco de um FIFO. */
 static int ler_fifo(
     int *fd,
     const char *caminho,
     char *linha,
     size_t capacidade,
     size_t *usado,
+    int *descartar,
     int alerta,
     double fator,
-    double *total
+    double *total,
+    JanelaPotencia *janela
 )
 {
     char bloco[TAM_BLOCO];
@@ -206,7 +290,6 @@ static int ler_fifo(
         return -1;
     }
 
-    /* EOF inesperado: reabrir o lado de leitura. */
     if (n == 0) {
         int novo_fd = open(
             caminho,
@@ -223,31 +306,37 @@ static int ler_fifo(
 
         *fd = novo_fd;
         *usado = 0;
+        *descartar = 0;
 
         return 0;
     }
 
     return reconstruir_linhas(
-        bloco,
-        (size_t)n,
-        linha,
-        capacidade,
-        usado,
-        alerta,
-        fator,
-        total
+        bloco, (size_t)n, linha, capacidade,
+        usado, descartar, alerta, fator, total, janela
     );
 }
 
+/* Fecha um descritor. */
+static void fechar_descritor(int *fd, const char *nome, int *resultado)
+{
+    if (*fd != -1) {
+        if (close(*fd) == -1) {
+            perror(nome);
+            *resultado = EXIT_FAILURE;
+        }
+
+        *fd = -1;
+    }
+}
+
+/* Função principal do gestor. */
 int gestor_executar(double fator)
 {
     int lock_fd = -1;
 
-    int dados_r = -1;
-    int dados_w = -1;
-
-    int alertas_r = -1;
-    int alertas_w = -1;
+    int dados_r = -1, dados_w = -1;
+    int alertas_r = -1, alertas_w = -1;
 
     int criado_dados = 0;
     int criado_alertas = 0;
@@ -264,72 +353,38 @@ int gestor_executar(double fator)
 
     double total = 0.0;
 
+    JanelaPotencia janela = {0};
+
     char linha_dados[MAX_LINHA_POTENCIA] = {0};
     char linha_alertas[MAX_ALERTA] = {0};
 
     size_t usado_dados = 0;
     size_t usado_alertas = 0;
 
+    int descartar_dados = 0;
+    int descartar_alertas = 0;
+
     terminar = 0;
 
-    /* Validar o fator. */
     if (!isfinite(fator) || fator <= 0.0) {
         errno = EINVAL;
         goto falha;
     }
 
-    /* Impedir duas instâncias simultâneas do gestor. */
-    lock_fd = open(
-        FICHEIRO_LOCK,
-        O_CREAT | O_RDWR | O_CLOEXEC,
-        0600
-    );
+    /* Impede duas instâncias simultâneas. */
+    lock_fd = open(FICHEIRO_LOCK,
+                   O_CREAT | O_RDWR | O_CLOEXEC, 0600);
 
-    if (lock_fd == -1)
+    if (lock_fd == -1 || flock(lock_fd, LOCK_EX | LOCK_NB) == -1)
         goto falha;
 
-    if (flock(lock_fd, LOCK_EX | LOCK_NB) == -1)
+    /* Verifica e prepara os FIFOs. */
+    if (garantir_fifo(FIFO_CARREGAMENTO, &criado_dados) == -1 ||
+        garantir_fifo(FIFO_ALERTAS, &criado_alertas) == -1)
         goto falha;
 
-    /* Criar ou validar os FIFOs. */
-    if (garantir_fifo(FIFO_CARREGAMENTO, &criado_dados) == -1)
-        goto falha;
-
-    if (garantir_fifo(FIFO_ALERTAS, &criado_alertas) == -1)
-        goto falha;
-
-    /* Abrir primeiro a leitura, sem bloquear. */
-    dados_r = open(
-        FIFO_CARREGAMENTO,
-        O_RDONLY | O_NONBLOCK | O_CLOEXEC
-    );
-
-    if (dados_r == -1)
-        goto falha;
-
-    /* Descritor auxiliar para evitar EOF quando não há produtores. */
-    dados_w = open(
-        FIFO_CARREGAMENTO,
-        O_WRONLY | O_NONBLOCK | O_CLOEXEC
-    );
-
-    if (dados_w == -1)
-        goto falha;
-
-    alertas_r = open(
-        FIFO_ALERTAS,
-        O_RDONLY | O_NONBLOCK | O_CLOEXEC
-    );
-
-    if (alertas_r == -1)
-        goto falha;
-
-    alertas_w = open(
-        FIFO_ALERTAS,
-        O_WRONLY | O_NONBLOCK | O_CLOEXEC
-    );
-
-    if (alertas_w == -1)
+    if (abrir_fifo(FIFO_CARREGAMENTO, &dados_r, &dados_w) == -1 ||
+        abrir_fifo(FIFO_ALERTAS, &alertas_r, &alertas_w) == -1)
         goto falha;
 
     if (dados_r >= FD_SETSIZE || alertas_r >= FD_SETSIZE) {
@@ -337,7 +392,7 @@ int gestor_executar(double fator)
         goto falha;
     }
 
-    /* Instalar tratamento de SIGINT e SIGTERM. */
+    /* Instala os handlers dos sinais. */
     sa.sa_handler = tratar_sinal;
 
     if (sigemptyset(&sa.sa_mask) == -1)
@@ -355,34 +410,22 @@ int gestor_executar(double fator)
 
     sinal_term_instalado = 1;
 
-    printf(
-        "[WattCore] Gestor iniciado. Fator temporal: %.2f\n",
-        fator
-    );
+    printf("[WattCore] Gestor iniciado. Fator temporal: %.2f\n", fator);
 
     /* Ciclo principal de monitorização. */
     while (!terminar) {
 
         fd_set leitura;
 
-        /* select() altera o conjunto: reconstruir sempre. */
         FD_ZERO(&leitura);
-
         FD_SET(dados_r, &leitura);
         FD_SET(alertas_r, &leitura);
 
         int max_fd = dados_r > alertas_r ? dados_r : alertas_r;
 
-        /* Timeout para verificar periodicamente a flag de sinal. */
         struct timeval espera = {1, 0};
 
-        int prontos = select(
-            max_fd + 1,
-            &leitura,
-            NULL,
-            NULL,
-            &espera
-        );
+        int prontos = select(max_fd + 1, &leitura, NULL, NULL, &espera);
 
         if (prontos == -1) {
             if (errno == EINTR)
@@ -391,37 +434,27 @@ int gestor_executar(double fator)
             goto falha;
         }
 
+        fechar_janela(&janela);
+
         if (prontos == 0)
             continue;
 
-        /* FIFO de carregamento. */
         if (FD_ISSET(dados_r, &leitura)) {
-
             if (ler_fifo(
-                &dados_r,
-                FIFO_CARREGAMENTO,
-                linha_dados,
-                sizeof linha_dados,
-                &usado_dados,
-                0,
-                fator,
-                &total
+                &dados_r, FIFO_CARREGAMENTO,
+                linha_dados, sizeof linha_dados,
+                &usado_dados, &descartar_dados,
+                0, fator, &total, &janela
             ) == -1)
                 goto falha;
         }
 
-        /* FIFO de alertas. */
         if (FD_ISSET(alertas_r, &leitura)) {
-
             if (ler_fifo(
-                &alertas_r,
-                FIFO_ALERTAS,
-                linha_alertas,
-                sizeof linha_alertas,
-                &usado_alertas,
-                1,
-                fator,
-                &total
+                &alertas_r, FIFO_ALERTAS,
+                linha_alertas, sizeof linha_alertas,
+                &usado_alertas, &descartar_alertas,
+                1, fator, &total, &janela
             ) == -1)
                 goto falha;
         }
@@ -431,13 +464,13 @@ int gestor_executar(double fator)
 
     printf("\n[WattCore] Encerramento solicitado.\n");
     printf("[WattCore] Energia total: %.6f kWh_sim\n", total);
-    printf("[WattCore] Energia total: %.9f GWh_sim\n", total / 1000000.0);
+    printf("[WattCore] Energia total: %.9f GWh_sim\n",
+           total / 1000000.0);
 
     goto limpeza;
 
 falha:
     erro = errno;
-
     errno = erro;
     perror("[WattCore] Erro no gestor");
 
@@ -445,7 +478,6 @@ falha:
 
 limpeza:
 
-    /* Restaurar os handlers anteriores. */
     if (sinal_term_instalado &&
         sigaction(SIGTERM, &antigo_term, NULL) == -1) {
         perror("sigaction SIGTERM");
@@ -458,28 +490,12 @@ limpeza:
         resultado = EXIT_FAILURE;
     }
 
-    /* Fechar todos os descritores adquiridos. */
-    if (dados_w != -1 && close(dados_w) == -1) {
-        perror("close dados_w");
-        resultado = EXIT_FAILURE;
-    }
+    fechar_descritor(&dados_w, "close dados_w", &resultado);
+    fechar_descritor(&alertas_w, "close alertas_w", &resultado);
+    fechar_descritor(&dados_r, "close dados_r", &resultado);
+    fechar_descritor(&alertas_r, "close alertas_r", &resultado);
 
-    if (alertas_w != -1 && close(alertas_w) == -1) {
-        perror("close alertas_w");
-        resultado = EXIT_FAILURE;
-    }
-
-    if (dados_r != -1 && close(dados_r) == -1) {
-        perror("close dados_r");
-        resultado = EXIT_FAILURE;
-    }
-
-    if (alertas_r != -1 && close(alertas_r) == -1) {
-        perror("close alertas_r");
-        resultado = EXIT_FAILURE;
-    }
-
-    /* Remover exclusivamente os FIFOs criados por esta instância. */
+    /* Remove apenas os FIFOs criados nesta execução. */
     if (criado_dados && unlink(FIFO_CARREGAMENTO) == -1) {
         perror("unlink FIFO_CARREGAMENTO");
         resultado = EXIT_FAILURE;
@@ -490,11 +506,73 @@ limpeza:
         resultado = EXIT_FAILURE;
     }
 
-    /* Libertar o bloqueio por último. */
-    if (lock_fd != -1 && close(lock_fd) == -1) {
-        perror("close lock");
-        resultado = EXIT_FAILURE;
-    }
+    fechar_descritor(&lock_fd, "close lock", &resultado);
 
     return resultado;
 }
+
+/*#ifdef TEST_GESTOR
+
+#include <assert.h>
+
+/* Testa o cálculo de energia. #1#
+static void testar_energia(void)
+{
+    errno = 0;
+
+    double energia = energia_amostra(100, 60.0, 1440.0);
+
+    assert(fabs(energia - 2400.0) < 0.000001);
+
+    errno = 0;
+
+    energia = energia_amostra(0, 60.0, 1440.0);
+
+    assert(energia == -1.0);
+    assert(errno == EINVAL);
+
+    printf("[TESTE] Calculo de energia: OK\n");
+}
+
+/* Testa o processamento de mensagens do gestor. #1#
+static void testar_gestor(void)
+{
+    double total = 0.0;
+    JanelaPotencia janela = {0};
+
+    char primeira[] = "100";
+    char segunda[] = "200";
+    char invalida[] = "abc";
+
+    assert(processar_linha(
+        primeira, 0, 1440.0, &total, &janela
+    ) == 0);
+
+    assert(processar_linha(
+        segunda, 0, 1440.0, &total, &janela
+    ) == 0);
+
+    assert(fabs(janela.potencia - 300.0) < 0.000001);
+
+    double total_anterior = total;
+
+    assert(processar_linha(
+        invalida, 0, 1440.0, &total, &janela
+    ) == 0);
+
+    assert(total == total_anterior);
+
+    printf("[TESTE] Gestor: OK\n");
+}
+
+int main(void)
+{
+    testar_energia();
+    testar_gestor();
+
+    printf("\nTodos os testes passaram.\n");
+
+    return EXIT_SUCCESS;
+}
+
+#endif*/
