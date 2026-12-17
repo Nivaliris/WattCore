@@ -4,7 +4,7 @@ CFLAGS = -std=c11 -Wall -Wextra -Wpedantic -Werror -g
 LDLIBS = -pthread
 GESTOR = gestor_energia
 SIMULADOR = simulador_postos_carregamento
-GESTOR_OBJ = $(addprefix build/,gestor_energia.o gestor.o energia.o)
+GESTOR_OBJ = $(addprefix build/,gestor_energia.o gestor.o energia.o interface.o)
 SIM_OBJ = $(addprefix build/,simulador_postos_carregamento.o simulador.o posto.o memoria_partilhada.o alertas.o)
 .PHONY: all clean test
 all: $(GESTOR) $(SIMULADOR)
@@ -18,7 +18,8 @@ build/%.o: src/%.c
 -include $(GESTOR_OBJ:.o=.d) $(SIM_OBJ:.o=.d)
 test: all
 	sh tests/test_cli.sh
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/test_gestor.c src/gestor.c src/energia.c $(LDLIBS) -lm -o build/test_gestor
-	./build/test_gestor
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/test_gestor.c src/gestor.c src/energia.c src/interface.c $(LDLIBS) -lm -o build/test_gestor
+	WATTCORE_LOG=1 ./build/test_gestor
 clean:
 	rm -rf build $(GESTOR) $(SIMULADOR)
+

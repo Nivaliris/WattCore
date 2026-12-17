@@ -18,6 +18,7 @@
 #include "common.h"
 #include "gestor.h"
 #include "energia.h"
+#include "interface.h"
 
 #define MAX_LINHA_POTENCIA 64
 #define TAM_BLOCO 1024
@@ -59,9 +60,7 @@ static void fechar_janela(JanelaPotencia *janela)
     if (tempo_decorrido(janela->inicio, agora) >=
         INTERVALO_AMOSTRA_SEG) {
 
-        printf("[WattCore] Potencia total recebida: %.2f kW\n",
-               janela->potencia);
-        fflush(stdout);
+        interface_potencia(janela->potencia);
 
         janela->potencia = 0.0;
         janela->amostras = 0;
@@ -157,8 +156,7 @@ static int processar_linha(char *linha, int alerta, double fator,
 {
     if (alerta) {
         if (*linha != '\0') {
-            printf("[ALERTA] %s\n", linha);
-            fflush(stdout);
+            interface_alerta(linha);
         }
 
         return 0;
@@ -171,7 +169,7 @@ static int processar_linha(char *linha, int alerta, double fator,
 
     if (fim == linha || errno == ERANGE ||
         potencia <= 0 || potencia > INT_MAX) {
-        fprintf(stderr, "[WattCore] Potencia invalida ignorada.\n");
+        interface_aviso("Potencia invalida ignorada.");
         return 0;
     }
 
@@ -179,7 +177,7 @@ static int processar_linha(char *linha, int alerta, double fator,
         fim++;
 
     if (*fim != '\0') {
-        fprintf(stderr, "[WattCore] Potencia invalida ignorada.\n");
+        interface_aviso("Potencia invalida ignorada.");
         return 0;
     }
 
@@ -190,14 +188,14 @@ static int processar_linha(char *linha, int alerta, double fator,
     );
 
     if (energia < 0.0 || !isfinite(energia)) {
-        fprintf(stderr, "[WattCore] Amostra invalida ignorada.\n");
+        interface_aviso("Amostra invalida ignorada.");
         return 0;
     }
 
     double novo_total = *total + energia;
 
     if (!isfinite(novo_total)) {
-        fprintf(stderr, "[WattCore] Energia invalida ignorada.\n");
+        interface_aviso("Energia invalida ignorada.");
         return 0;
     }
 
@@ -206,10 +204,7 @@ static int processar_linha(char *linha, int alerta, double fator,
 
     *total = novo_total;
 
-    printf("[WattCore] Energia da amostra: %.6f kWh_sim | "
-           "Total: %.6f kWh_sim\n", energia, *total);
-
-    fflush(stdout);
+    interface_energia(energia, *total);
 
     return 0;
 }
@@ -233,7 +228,7 @@ static int reconstruir_linhas(
         if (dados[i] == '\n') {
 
             if (*descartar) {
-                fprintf(stderr, "[WattCore] Linha demasiado grande ignorada.\n");
+                interface_aviso("Linha demasiado grande ignorada.");
                 *descartar = 0;
                 *usado = 0;
                 continue;
@@ -418,7 +413,7 @@ int gestor_executar(double fator)
 
     janela.iniciado = 1;
 
-    printf("[WattCore] Gestor iniciado. Fator temporal: %.2f\n", fator);
+    interface_iniciar(fator);
 
     /* Ciclo principal de monitorização. */
     while (!terminar) {
@@ -469,6 +464,7 @@ int gestor_executar(double fator)
     }
 
     resultado = EXIT_SUCCESS;
+    interface_encerrar();
 
     printf("\n[WattCore] Encerramento solicitado.\n");
     printf("[WattCore] Energia total: %.6f kWh_sim\n", total);
@@ -479,6 +475,7 @@ int gestor_executar(double fator)
 
 falha:
     erro = errno;
+    interface_encerrar();
     errno = erro;
     perror("[WattCore] Erro no gestor");
 
