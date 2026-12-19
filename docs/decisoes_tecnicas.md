@@ -1,28 +1,35 @@
-# Decisões técnicas — WattCore
+# Decisões técnicas do WattCore
 
-## Contrato inicial (ambos)
+## Processos e memória
 
-- FIFO de potência: inteiro decimal positivo seguido de newline, sem PID; FIFO de alertas: texto seguido de newline. Formato textual proposto, não obrigatório no enunciado.
-- Cada mensagem numa única escrita com comprimento <= PIPE_BUF. Tratar leituras parciais e múltiplas linhas por read(). Verificar erros, EINTR, EAGAIN e EPIPE.
-- Amostra regular de 1 segundo real; fator F em horas simuladas por hora real (1440 = 24 horas simuladas por minuto real). Manutenção: sleep(45), independente de F.
-- Limite inicial N=128 por simplicidade, não imposto pelo docente. Potências, duração e probabilidade de manutenção devem ser definidas em conjunto.
+O simulador valida N entre 1 e 128. O limite mantém previsível o tamanho das tabelas e da fila. Antes de criar os filhos com `fork()`, o pai reserva a memória com `mmap(MAP_SHARED | MAP_ANONYMOUS)` e inicializa o semáforo com `pshared=1`. Assim, todos os filhos veem os mesmos PIDs, estados e eventos.
 
-## I — processos e sincronização
+Um pipe anónimo serve de barreira. Cada filho fecha a extremidade de escrita e aguarda EOF. O pai só fecha a sua extremidade depois de registar os PIDs. Cada posto passa de pendente a ativo após abrir os dois FIFOs.
 
-Criar mmap MAP_SHARED | MAP_ANONYMOUS e sem_init(pshared=1) antes de fork. Registar todos os PIDs antes de libertar a barreira inicial. Acesso a estado/eventos protegido pelo semáforo; nunca dormir ou efetuar I/O bloqueante com o mutex adquirido. A fila não deve perder eventos em simultâneo. Definir reserva e confirmação de envio sem duplicação em execução normal; em falhas abruptas não prometer entrega exatamente uma vez sem protocolo adicional.
+## Potência e tempo
 
-O eleito é o menor PID ativo diferente da origem, inclusive na saída de manutenção. Reavaliar a eleição se o estado mudar. Sem irmão ativo, conservar evento e discutir com docente se deve ser adiado ou se deve impedir manutenção sem candidato. N=1 é aceite inicialmente, mas não permite alertas por irmãos; esclarecer com docente. Não enviar alertas pelo pai nem pelo próprio posto. Definir comportamento de fila cheia sem bloquear a recuperação de postos em manutenção.
+Cada filho escolhe uma potência de 7, 11, 22, 50, 100 ou 150 kW e mantém-na durante 5 a 15 amostras, com um segundo real entre envios. No fim de cada carregamento, a probabilidade de entrar em manutenção é de aproximadamente 1/3. O posto suspende os envios durante 45 segundos reais e retoma o tempo restante se o sono for interrompido, exceto no encerramento.
 
-No encerramento, sinalizar filhos, recolher com waitpid (incluindo falha parcial de fork) e só depois destruir semáforo e memória. Sinais devem apenas alterar flags sig_atomic_t; limpeza no fluxo normal. Tratar interrupção de sleep e SIGPIPE.
+O fator F representa horas simuladas por hora real. O gestor soma, por amostra, `P × (1 / 3600) × F` kWh simulados. A 100 kW, 60 amostras e F=1440 resultam em 2400 kWh ou 0,0024 GWh. O fator altera a energia atribuída a cada amostra. Os intervalos reais de envio e manutenção mantêm-se fixos.
 
-## Pedro — I/O e energia
+O FIFO transporta inteiros sem PID. O gestor estima a potência somando as amostras recebidas em janelas de aproximadamente um segundo medidas com `CLOCK_MONOTONIC`. Atrasos de escalonamento podem deslocar amostras entre janelas. A energia é contabilizada por mensagem válida, independentemente da janela.
 
-Criar FIFOs com permissões restritas; verificar EEXIST e tipo do caminho, sem remover ficheiros arbitrários. Definir política para FIFOs antigos e impedir duas instâncias. Abrir sem bloquear num único canal; select com fd_set reconstruído a cada iteração. Tratar EOF sem busy loop (por exemplo, descritor de escrita auxiliar, documentando a escolha). Fechar todos os descritores e remover apenas FIFOs próprios, incluindo falhas de inicialização parcial.
+## Alertas
 
-Energia de cada amostra: P(kW) × duração real(s)/3600 × F. Acumular em double (kWh); GWh = kWh / 1e6. Exemplo: 100 kW durante 60 segundos com F=1440 resulta em 2400 kWh. Usar CLOCK_MONOTONIC para janelas de medição; não somar potências indefinidamente como se fossem energia.
+O semáforo protege a alteração de estado e a inserção do evento na mesma secção crítica. Cada posto ativo verifica a fila antes de enviar potência. O irmão ativo com menor PID, excluindo sempre a origem, envia o aviso. A eleição é refeita no momento do envio. Uma escrita curta e não bloqueante dentro da secção crítica evita que dois irmãos enviem o mesmo evento.
 
-**Limitação do enunciado:** mensagens com apenas potência não identificam postos nem fronteiras de intervalos. Proposta: somar amostras para energia e apresentar potência agregada por janela comum, explicitamente estimada. Atrasos e amostras finais incompletas podem afetar a estimativa. Confirmar com professor se permite identificação por PID ou protocolo de rondas. Não alterar formato sem acordo. Definir também como comunicar o fator ao simulador para converter duração simulada de carregamento em tempo real (por exemplo, argumento opcional ou variável de ambiente comum, sujeito a acordo).
+- Se todos os irmãos estiverem indisponíveis, o evento aguarda. Outros eventos elegíveis podem avançar. A hora de receção do alerta pode diferir da hora da transição.
+- Com N=1, o estado muda normalmente. Não há irmão possível, pelo que o posto não cria eventos nem envia avisos sobre si próprio.
+- A fila suporta 512 eventos. Se esgotar, a operação falha com `ENOSPC` e o simulador encerra. Uma falha abrupta de um processo não garante entrega de todos os avisos.
 
-## Documentação
+## Comunicação e terminal
 
-Usar comentários Doxygen para APIs e comentários junto de secções críticas explicando invariantes, ownership de recursos e tratamento de erros. Verificar retornos de chamadas ao sistema. Não comentar cada linha trivial.
+O gestor usa `flock()` para impedir dois gestores simultâneos. Cria ou reutiliza FIFOs do próprio utilizador em `/tmp/pipe_carregamento` e `/tmp/pipe_alertas`. Mantém descritores auxiliares de escrita para evitar EOF contínuo quando não há postos ligados. O ciclo com `select()` atende ambos os canais e atualiza o painel mesmo em períodos sem dados.
+
+As mensagens terminam em nova linha e cabem numa escrita atómica de tamanho inferior a PIPE_BUF. O leitor mantém um buffer por canal para reconstruir linhas fragmentadas e separar mensagens agrupadas. Se o FIFO de dados encher, o posto espera por espaço com `poll()` fora do semáforo. Se o FIFO de alertas encher, o aviso mantém-se na fila.
+
+O painel redesenha a potência e a energia ao fechar cada janela. Cada alerta é apresentado imediatamente, com histórico dos últimos cinco eventos. O modo `--log` e a saída redirecionada permitem consultar todas as mensagens.
+
+## Encerramento
+
+Os handlers alteram apenas flags de tipo `sig_atomic_t`. O pai bloqueia sinais durante o arranque e espera com `sigsuspend()`. Ao terminar, ou se um filho sair, sinaliza os restantes e usa `waitpid()` antes de destruir o semáforo e libertar a memória. O gestor restaura o cursor, fecha os descritores e remove os FIFOs com `unlink()`. O ficheiro de bloqueio pode permanecer em /tmp. O fecho do descritor liberta o bloqueio.

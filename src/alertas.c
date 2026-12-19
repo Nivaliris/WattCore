@@ -3,6 +3,15 @@
 #include <unistd.h>
 #include "alertas.h"
 
+/* Um sinal pode interromper a espera sem adquirir o semáforo. */
+static int bloquear(sem_t *mutex)
+{
+    while (sem_wait(mutex) == -1) {
+        if (errno != EINTR) return -1;
+    }
+    return 0;
+}
+
 /* A eleição é efetuada sob o semáforo, excluindo sempre a origem. */
 pid_t alerta_eleger(const MemoriaPartilhada *m, pid_t origem)
 {
@@ -19,9 +28,14 @@ pid_t alerta_eleger(const MemoriaPartilhada *m, pid_t origem)
 int alerta_registar(MemoriaPartilhada *m, size_t i, TipoAlerta tipo)
 {
     if (i >= m->n) { errno = EINVAL; return -1; }
-    if (sem_wait(&m->mutex) == -1) return -1;
+    if (bloquear(&m->mutex) == -1) return -1;
     int resultado = 0;
-    if (m->quantidade == MAX_EVENTOS) { errno = ENOSPC; resultado = -1; }
+    /* Com um único posto nunca existirá um irmão para enviar o aviso.
+     * Mantemos a transição de estado sem acumular eventos impossíveis. */
+    if (m->n == 1) {
+        m->postos[i].estado = tipo == ALERTA_ENTRADA ? POSTO_MANUTENCAO : POSTO_ATIVO;
+    }
+    else if (m->quantidade == MAX_EVENTOS) { errno = ENOSPC; resultado = -1; }
     else {
         size_t pos = (m->inicio + m->quantidade) % MAX_EVENTOS;
         m->eventos[pos] = (EventoAlerta){m->postos[i].pid, tipo};
@@ -39,7 +53,7 @@ int alerta_registar(MemoriaPartilhada *m, size_t i, TipoAlerta tipo)
  * Eventos sem irmão elegível permanecem na fila; outros podem avançar. */
 int alertas_processar(MemoriaPartilhada *m, int fd)
 {
-    if (sem_wait(&m->mutex) == -1) return -1;
+    if (bloquear(&m->mutex) == -1) return -1;
     int resultado = 0;
     for (size_t i = 0; i < m->quantidade; i++) {
         EventoAlerta e = m->eventos[(m->inicio+i)%MAX_EVENTOS];

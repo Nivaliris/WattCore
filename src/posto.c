@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,10 +17,18 @@ static int enviar_potencia(int fd, int potencia)
     char msg[32];
     int n = snprintf(msg, sizeof msg, "%d\n", potencia);
     if (n < 0 || (size_t)n >= sizeof msg) { errno = EOVERFLOW; return -1; }
-    ssize_t r = write(fd, msg, (size_t)n);
-    if (r == n) return 0;
-    if (r >= 0) errno = EIO;
-    return -1;
+    /* Uma amostra cabe em PIPE_BUF. Se o FIFO encher, esperar sem
+     * ocupar o CPU e voltar a verificar o pedido de encerramento. */
+    while (!wattcore_terminar) {
+        ssize_t r = write(fd, msg, (size_t)n);
+        if (r == n) return 0;
+        if (r >= 0) { errno = EIO; return -1; }
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK) return -1;
+        struct pollfd saida = {fd, POLLOUT, 0};
+        if (poll(&saida, 1, 200) == -1 && errno != EINTR) return -1;
+    }
+    return 0;
 }
 
 /* Atualiza o estado apenas com acesso exclusivo à memória. */
@@ -51,10 +60,10 @@ int posto_executar(MemoriaPartilhada *m, size_t i)
         for (unsigned int t = 0; t < duracao && !wattcore_terminar; t++) {
             if (alertas_processar(m,alertas) == -1 && errno != EINTR) goto fim;
             if (enviar_potencia(dados,potencia) == -1 && errno != EINTR) goto fim;
-            sleep(INTERVALO_AMOSTRA_SEG);
+            if (!wattcore_terminar) sleep(INTERVALO_AMOSTRA_SEG);
         }
         if (wattcore_terminar) break;
-        /* N=1 não tem irmão elegível: os eventos ficam pendentes. */
+        /* Um em cada três carregamentos, em média, precede uma manutenção. */
         if (rand_r(&semente) % 3 == 0) {
             if (alerta_registar(m,i,ALERTA_ENTRADA) == -1) goto fim;
             unsigned int restante = MANUTENCAO_SEG;

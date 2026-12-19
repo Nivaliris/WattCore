@@ -30,7 +30,6 @@ typedef struct {
     double potencia;
     size_t amostras;
     struct timespec inicio;
-    int iniciado;
 } JanelaPotencia;
 
 /* Trata os sinais de encerramento. */
@@ -49,13 +48,12 @@ static double tempo_decorrido(struct timespec inicio,
 }
 
 /* Fecha a janela de potência quando termina o intervalo. */
-static void fechar_janela(JanelaPotencia *janela)
+static int fechar_janela(JanelaPotencia *janela)
 {
     struct timespec agora;
 
-    if (!janela->iniciado ||
-        clock_gettime(CLOCK_MONOTONIC, &agora) == -1)
-        return;
+    if (clock_gettime(CLOCK_MONOTONIC, &agora) == -1)
+        return -1;
 
     if (tempo_decorrido(janela->inicio, agora) >=
         INTERVALO_AMOSTRA_SEG) {
@@ -66,22 +64,13 @@ static void fechar_janela(JanelaPotencia *janela)
         janela->amostras = 0;
         janela->inicio = agora;
     }
+    return 0;
 }
 
 /* Adiciona potência à janela atual. */
 static int adicionar_potencia(JanelaPotencia *janela, double potencia)
 {
-    struct timespec agora;
-
-    if (clock_gettime(CLOCK_MONOTONIC, &agora) == -1)
-        return -1;
-
-    fechar_janela(janela);
-
-    if (!janela->iniciado) {
-        janela->inicio = agora;
-        janela->iniciado = 1;
-    }
+    if (fechar_janela(janela) == -1) return -1;
 
     if (!isfinite(janela->potencia + potencia)) {
         errno = ERANGE;
@@ -142,7 +131,9 @@ static int abrir_fifo(const char *caminho, int *leitura, int *escrita)
     *escrita = open(caminho, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
 
     if (*escrita == -1) {
-        close(*leitura);
+        int erro = errno;
+        if (close(*leitura) == -1) perror("close leitura");
+        errno = erro;
         *leitura = -1;
         return -1;
     }
@@ -298,7 +289,9 @@ static int ler_fifo(
             return -1;
 
         if (close(*fd) == -1) {
-            close(novo_fd);
+            int erro = errno;
+            if (close(novo_fd) == -1) perror("close novo_fd");
+            errno = erro;
             return -1;
         }
 
@@ -411,7 +404,6 @@ int gestor_executar(double fator)
     if (clock_gettime(CLOCK_MONOTONIC, &janela.inicio) == -1)
         goto falha;
 
-    janela.iniciado = 1;
 
     interface_iniciar(fator);
 
@@ -437,7 +429,7 @@ int gestor_executar(double fator)
             goto falha;
         }
 
-        fechar_janela(&janela);
+        if (fechar_janela(&janela) == -1) goto falha;
 
         if (prontos == 0)
             continue;
