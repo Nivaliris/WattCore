@@ -1,7 +1,7 @@
 #ifndef WATTCORE_COMMON_H
 #define WATTCORE_COMMON_H
 
-/* Contrato IPC acordado por Íris e Pedro. Não alterar unilateralmente. */
+/* Contrato IPC acordado por mim e Pedro. Não alterar unilateralmente. */
 #define FIFO_CARREGAMENTO "/tmp/pipe_carregamento"
 #define FIFO_ALERTAS "/tmp/pipe_alertas"
 #define INTERVALO_AMOSTRA_SEG 1
