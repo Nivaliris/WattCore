@@ -3,7 +3,7 @@
 Simulador de um parque de carregamento de veículos elétricos em C para Linux. Cada posto é um processo independente. O gestor apresenta a potência agregada, a energia acumulada e os alertas de manutenção num painel de terminal.
 
 **Sistemas Operativos · Engenharia Informática · 2026/2027**
-Íris e Pedro
+João e Pedro
 
 ## Arquitetura
 
