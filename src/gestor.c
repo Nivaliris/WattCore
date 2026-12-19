@@ -39,7 +39,7 @@ static void tratar_sinal(int sinal)
     terminar = 1;
 }
 
-/* Calcula o tempo decorrido. */
+/* Calcula o tempo decorrido entre dois instantes. */
 static double tempo_decorrido(struct timespec inicio,
                               struct timespec fim)
 {
@@ -52,9 +52,11 @@ static int fechar_janela(JanelaPotencia *janela)
 {
     struct timespec agora;
 
+    // Obtém o instante atual utilizando um relógio monotónico.
     if (clock_gettime(CLOCK_MONOTONIC, &agora) == -1)
         return -1;
 
+    // Verifica se já passou o intervalo definido para a amostra.
     if (tempo_decorrido(janela->inicio, agora) >=
         INTERVALO_AMOSTRA_SEG) {
 
@@ -70,8 +72,10 @@ static int fechar_janela(JanelaPotencia *janela)
 /* Adiciona potência à janela atual. */
 static int adicionar_potencia(JanelaPotencia *janela, double potencia)
 {
+    // Atualiza a janela caso o intervalo anterior já tenha terminado.
     if (fechar_janela(janela) == -1) return -1;
 
+    // Evita que a soma das potências ultrapasse os limites de double.
     if (!isfinite(janela->potencia + potencia)) {
         errno = ERANGE;
         return -1;
@@ -91,16 +95,19 @@ static int garantir_fifo(const char *caminho, int *criado)
 
     *criado = 0;
 
+    // Se o caminho já existir, verifica se é um FIFO pertencente ao utilizador.
     if (lstat(caminho, &info) == 0) {
         if (S_ISFIFO(info.st_mode) && info.st_uid == geteuid()) {
             *criado = 1;
             return 0;
         }
 
+        // Impede a utilização de ficheiros ou FIFOs que não pertençam ao utilizador.
         errno = EEXIST;
         return -1;
     }
 
+    // Só permite criar o FIFO se o caminho ainda não existir.
     if (errno != ENOENT)
         return -1;
 
@@ -109,6 +116,7 @@ static int garantir_fifo(const char *caminho, int *criado)
         return 0;
     }
 
+    // Se outro processo tiver criado o FIFO entretanto, volta a verificar o caminho.
     if (errno == EEXIST &&
         lstat(caminho, &info) == 0 &&
         S_ISFIFO(info.st_mode) &&
@@ -125,11 +133,13 @@ static int abrir_fifo(const char *caminho, int *leitura, int *escrita)
 {
     *leitura = open(caminho, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 
+    // Se não conseguir abrir para leitura, interrompe a operação.
     if (*leitura == -1)
         return -1;
 
     *escrita = open(caminho, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
 
+    // Se falhar a abertura para escrita, fecha o descritor de leitura.
     if (*escrita == -1) {
         int erro = errno;
         if (close(*leitura) == -1) perror("close leitura");
@@ -145,6 +155,7 @@ static int abrir_fifo(const char *caminho, int *leitura, int *escrita)
 static int processar_linha(char *linha, int alerta, double fator,
                            double *total, JanelaPotencia *janela)
 {
+    // Se a mensagem for um alerta, apresenta-o sem realizar cálculos de energia.
     if (alerta) {
         if (*linha != '\0') {
             interface_alerta(linha);
@@ -156,28 +167,34 @@ static int processar_linha(char *linha, int alerta, double fator,
     char *fim;
     errno = 0;
 
+    // Converte a mensagem recebida numa potência inteira.
     long potencia = strtol(linha, &fim, 10);
 
+    // Rejeita valores vazios, fora dos limites ou não positivos.
     if (fim == linha || errno == ERANGE ||
         potencia <= 0 || potencia > INT_MAX) {
         interface_aviso("Potencia invalida ignorada.");
         return 0;
     }
 
+    // Permite espaços no final da mensagem.
     while (isspace((unsigned char)*fim))
         fim++;
 
+    // Rejeita qualquer conteúdo adicional depois do valor da potência.
     if (*fim != '\0') {
         interface_aviso("Potencia invalida ignorada.");
         return 0;
     }
 
+    // Calcula a energia correspondente à amostra recebida.
     double energia = energia_amostra(
         (int)potencia,
         INTERVALO_AMOSTRA_SEG,
         fator
     );
 
+    // Ignora resultados inválidos ou que não sejam números finitos.
     if (energia < 0.0 || !isfinite(energia)) {
         interface_aviso("Amostra invalida ignorada.");
         return 0;
@@ -185,11 +202,13 @@ static int processar_linha(char *linha, int alerta, double fator,
 
     double novo_total = *total + energia;
 
+    // Evita atualizar o total com um resultado inválido.
     if (!isfinite(novo_total)) {
         interface_aviso("Energia invalida ignorada.");
         return 0;
     }
 
+    // Atualiza a potência acumulada na janela atual.
     if (adicionar_potencia(janela, (double)potencia) == -1)
         return -1;
 
@@ -216,8 +235,10 @@ static int reconstruir_linhas(
 {
     for (size_t i = 0; i < quantidade; i++) {
 
+        // A quebra de linha indica que foi recebida uma mensagem completa.
         if (dados[i] == '\n') {
 
+            // Descarta a mensagem se ultrapassou o tamanho máximo permitido.
             if (*descartar) {
                 interface_aviso("Linha demasiado grande ignorada.");
                 *descartar = 0;
@@ -225,25 +246,30 @@ static int reconstruir_linhas(
                 continue;
             }
 
+            // Remove o carácter CR quando a mensagem termina em CRLF.
             if (*usado > 0 && linha[*usado - 1] == '\r')
                 (*usado)--;
 
             linha[*usado] = '\0';
 
+            // Envia a mensagem reconstruída para processamento.
             if (processar_linha(linha, alerta, fator,
                                 total, janela) == -1)
                 return -1;
 
             *usado = 0;
         }
+        // Continua a ignorar caracteres até encontrar o fim de uma mensagem demasiado grande.
         else if (*descartar) {
             continue;
         }
+        // Descarta mensagens que contenham um carácter nulo ou ultrapassem a capacidade do buffer.
         else if (dados[i] == '\0' || *usado + 1 >= capacidade) {
             *descartar = 1;
             *usado = 0;
         }
         else {
+            // Guarda o carácter recebido para completar a mensagem.
             linha[*usado] = dados[i];
             (*usado)++;
         }
@@ -270,6 +296,7 @@ static int ler_fifo(
 
     ssize_t n = read(*fd, bloco, sizeof bloco);
 
+    // Trata erros temporários de leitura sem terminar o gestor.
     if (n == -1) {
         if (errno == EINTR ||
             errno == EAGAIN ||
@@ -279,6 +306,7 @@ static int ler_fifo(
         return -1;
     }
 
+    // Trata o fim da leitura e prepara novamente o descritor do FIFO.
     if (n == 0) {
         int novo_fd = open(
             caminho,
@@ -288,6 +316,7 @@ static int ler_fifo(
         if (novo_fd == -1)
             return -1;
 
+        // Só substitui o descritor antigo depois de conseguir abrir o novo.
         if (close(*fd) == -1) {
             int erro = errno;
             if (close(novo_fd) == -1) perror("close novo_fd");
@@ -302,6 +331,7 @@ static int ler_fifo(
         return 0;
     }
 
+    // Reconstrói e processa as mensagens presentes no bloco recebido.
     return reconstruir_linhas(
         bloco, (size_t)n, linha, capacidade,
         usado, descartar, alerta, fator, total, janela
@@ -311,6 +341,7 @@ static int ler_fifo(
 /* Fecha um descritor. */
 static void fechar_descritor(int *fd, const char *nome, int *resultado)
 {
+    // Verifica se o descritor está aberto antes de tentar fechá-lo.
     if (*fd != -1) {
         if (close(*fd) == -1) {
             perror(nome);
@@ -357,6 +388,7 @@ int gestor_executar(double fator)
 
     terminar = 0;
 
+    // Valida o fator de simulação antes de iniciar o gestor.
     if (!isfinite(fator) || fator <= 0.0) {
         errno = EINVAL;
         goto falha;
@@ -366,18 +398,22 @@ int gestor_executar(double fator)
     lock_fd = open(FICHEIRO_LOCK,
                    O_CREAT | O_RDWR | O_CLOEXEC, 0600);
 
+    // Termina a inicialização se não conseguir obter o bloqueio exclusivo.
     if (lock_fd == -1 || flock(lock_fd, LOCK_EX | LOCK_NB) == -1)
         goto falha;
 
     /* Verifica e prepara os FIFOs. */
+    // Não permite iniciar o gestor se algum dos FIFOs não for válido.
     if (garantir_fifo(FIFO_CARREGAMENTO, &criado_dados) == -1 ||
         garantir_fifo(FIFO_ALERTAS, &criado_alertas) == -1)
         goto falha;
 
+    // Abre os dois FIFOs e interrompe a inicialização se ocorrer algum erro.
     if (abrir_fifo(FIFO_CARREGAMENTO, &dados_r, &dados_w) == -1 ||
         abrir_fifo(FIFO_ALERTAS, &alertas_r, &alertas_w) == -1)
         goto falha;
 
+    // FD_SET não pode receber descritores superiores ou iguais a FD_SETSIZE.
     if (dados_r >= FD_SETSIZE || alertas_r >= FD_SETSIZE) {
         errno = EMFILE;
         goto falha;
@@ -386,21 +422,25 @@ int gestor_executar(double fator)
     /* Instala os handlers dos sinais. */
     sa.sa_handler = tratar_sinal;
 
+    // Inicializa a máscara de sinais do handler.
     if (sigemptyset(&sa.sa_mask) == -1)
         goto falha;
 
     sa.sa_flags = 0;
 
+    // Guarda o tratamento anterior de SIGINT para o restaurar no final.
     if (sigaction(SIGINT, &sa, &antigo_int) == -1)
         goto falha;
 
     sinal_int_instalado = 1;
 
+    // Guarda também o tratamento anterior de SIGTERM.
     if (sigaction(SIGTERM, &sa, &antigo_term) == -1)
         goto falha;
 
     sinal_term_instalado = 1;
 
+    // Regista o instante inicial da janela de potência.
     if (clock_gettime(CLOCK_MONOTONIC, &janela.inicio) == -1)
         goto falha;
 
@@ -420,8 +460,10 @@ int gestor_executar(double fator)
 
         struct timeval espera = {1, 0};
 
+        // Aguarda até um segundo por atividade em qualquer um dos FIFOs.
         int prontos = select(max_fd + 1, &leitura, NULL, NULL, &espera);
 
+        // Se a chamada for interrompida por um sinal, volta a verificar o ciclo.
         if (prontos == -1) {
             if (errno == EINTR)
                 continue;
@@ -429,11 +471,14 @@ int gestor_executar(double fator)
             goto falha;
         }
 
+        // Atualiza a janela de potência mesmo quando não chegam mensagens.
         if (fechar_janela(&janela) == -1) goto falha;
 
+        // Se nenhum FIFO tiver dados disponíveis, inicia uma nova iteração.
         if (prontos == 0)
             continue;
 
+        // Verifica se o FIFO de carregamento está pronto para leitura.
         if (FD_ISSET(dados_r, &leitura)) {
             if (ler_fifo(
                 &dados_r, FIFO_CARREGAMENTO,
@@ -444,6 +489,7 @@ int gestor_executar(double fator)
                 goto falha;
         }
 
+        // Verifica se o FIFO de alertas está pronto para leitura.
         if (FD_ISSET(alertas_r, &leitura)) {
             if (ler_fifo(
                 &alertas_r, FIFO_ALERTAS,
@@ -475,24 +521,28 @@ falha:
 
 limpeza:
 
+    // Restaura o tratamento original de SIGTERM, caso tenha sido instalado.
     if (sinal_term_instalado &&
         sigaction(SIGTERM, &antigo_term, NULL) == -1) {
         perror("sigaction SIGTERM");
         resultado = EXIT_FAILURE;
     }
 
+    // Restaura o tratamento original de SIGINT, caso tenha sido instalado.
     if (sinal_int_instalado &&
         sigaction(SIGINT, &antigo_int, NULL) == -1) {
         perror("sigaction SIGINT");
         resultado = EXIT_FAILURE;
     }
 
+    // Fecha todos os descritores abertos durante a execução.
     fechar_descritor(&dados_w, "close dados_w", &resultado);
     fechar_descritor(&alertas_w, "close alertas_w", &resultado);
     fechar_descritor(&dados_r, "close dados_r", &resultado);
     fechar_descritor(&alertas_r, "close alertas_r", &resultado);
 
     /* Remove também FIFOs válidos deixados por execuções anteriores. */
+    // Só remove os caminhos que foram identificados como FIFOs válidos.
     if (criado_dados && unlink(FIFO_CARREGAMENTO) == -1) {
         perror("unlink FIFO_CARREGAMENTO");
         resultado = EXIT_FAILURE;
@@ -503,6 +553,7 @@ limpeza:
         resultado = EXIT_FAILURE;
     }
 
+    // Fecha o descritor do bloqueio no final da execução.
     fechar_descritor(&lock_fd, "close lock", &resultado);
 
     return resultado;
