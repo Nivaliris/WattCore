@@ -53,3 +53,16 @@ dkms.conf
 
 # debug information files
 *.dwo
+
+# WattCore
+/build/
+/gestor_energia
+/simulador_postos_carregamento
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
+*.log
+__pycache__/
+*.pyc

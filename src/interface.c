@@ -36,7 +36,7 @@ static void desenhar(void)
 
     printf("---------------------------------------------\033[K\n");
 
-    printf("Potencia atual:     " VERDE "%.2f kW"
+    printf("Potência atual:     " VERDE "%.2f kW"
            RESET "\033[K\n", painel.potencia);
 
     printf("Energia acumulada:  %.6f kWh_sim\033[K\n",
@@ -50,10 +50,10 @@ static void desenhar(void)
 
     printf("---------------------------------------------\033[K\n");
 
-    printf(ROXO "Ultimos eventos" RESET "\033[K\n");
+    printf(ROXO "Últimos eventos" RESET "\033[K\n");
 
     if (painel.quantidade == 0)
-        printf(CINZA "Ainda nao existem eventos."
+        printf(CINZA "Ainda não existem eventos."
                RESET "\033[K\n");
 
     /* Lê a fila circular do evento mais antigo
@@ -164,6 +164,8 @@ void interface_alerta(const char *mensagem)
 {
     if (painel.visual) {
         registar_evento("ALERTA", mensagem);
+        /* Mostrar cada alerta antes que outro o substitua no histórico. */
+        desenhar();
     } else {
         printf("[ALERTA] %s\n", mensagem);
         fflush(stdout);
@@ -175,6 +177,7 @@ void interface_aviso(const char *mensagem)
 {
     if (painel.visual) {
         registar_evento("AVISO", mensagem);
+        desenhar();
     } else {
         fprintf(stderr, "[WattCore] %s\n", mensagem);
     }

@@ -109,6 +109,7 @@ static void testar_gestor(void)
 
     struct timespec espera = {0, 100000000};
 
+    fflush(stdout);
     pid = fork();
 
     assert(pid >= 0);
@@ -198,7 +199,10 @@ int main(void)
     testar_energia();
     testar_gestor();
 
-    printf("\nTodos os testes passaram.\n");
+    struct stat info;
+    assert(lstat(FIFO_CARREGAMENTO, &info) == -1 && errno == ENOENT);
+    assert(lstat(FIFO_ALERTAS, &info) == -1 && errno == ENOENT);
+    puts("[TESTE] Limpeza dos FIFOs: OK");
 
     return EXIT_SUCCESS;
 }

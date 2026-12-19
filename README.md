@@ -1,135 +1,90 @@
 # WattCore
 
-Electric vehicle charging station simulation and monitoring system, developed in C using inter-process communication and synchronization mechanisms.
+Simulador de um parque de carregamento de veículos elétricos em C para Linux. Cada posto é um processo independente. O gestor apresenta a potência agregada, a energia acumulada e os alertas de manutenção num painel de terminal.
 
-**Sistemas Operativos · Engenharia Informática · 2026/2027**  
-Autores: **I e Pedro**
-
-> Estado: Projeto concluído. Os módulos previstos estão implementados, incluindo a comunicação IPC, a simulação dos postos de carregamento, a monitorização da potência e energia, a gestão de alertas e a limpeza dos recursos utilizados.
-
-## Objetivo
-
-Simular N postos de carregamento elétrico, cada um num processo filho, e monitorizar potência, energia simulada e alertas de manutenção num processo gestor independente.
+**Sistemas Operativos · Engenharia Informática · 2026/2027**
+Íris e Pedro
 
 ## Arquitetura
 
 ```mermaid
-flowchart BT
-    P[Simulador: processo pai] --> S[Memória partilhada + semáforo]
-    S --- A[Posto 1 ativo]
-    S --- B[Posto 2 ativo]
-    S --- C[Posto 3 manutenção]
-    A --> D[FIFO carregamento]
+flowchart LR
+    P[Simulador] -->|fork| A[Posto 1]
+    P -->|fork| B[Posto 2]
+    P -->|fork| C[Posto 3 em manutenção]
+    A --- M[Memória partilhada e semáforo]
+    B --- M
+    C --- M
+    A --> D[FIFO de potência]
     B --> D
-    A -. alerta sobre posto 3 .-> E[FIFO alertas]
+    A -. aviso sobre o posto 3 .-> E[FIFO de alertas]
     D --> G[Gestor de energia]
     E --> G
 ```
 
-O gestor é iniciado primeiro. O simulador cria N filhos com `fork()` e aguarda com `waitpid()`. Os filhos partilham estados e eventos; apenas o irmão ativo elegível com menor PID reporta cada mudança de manutenção. A manutenção dura 45 segundos reais, conforme o enunciado.
+Neste exemplo, o posto 1 tem o menor PID entre os irmãos ativos do posto 3. O gestor usa `select()` para atender os dois canais sem ficar à espera de um em particular.
 
-## Requisitos
+## Preparar o ambiente
 
-- Linux (Ubuntu ou Debian); GCC, GNU Make e Git.
-- C11 e APIs POSIX. Não é necessário servidor ou base de dados.
+### Linux
+
+Na raiz do projeto, em Ubuntu ou Debian, instala o compilador, o Make e o Python 3 (usado apenas nos testes).
 
 ```bash
 sudo apt update
-sudo apt install build-essential git
+sudo apt install build-essential python3
 make
 make test
 ```
 
-### macOS ou Windows: ambiente Linux com Docker (opcional)
+### Docker em Windows ou macOS
 
-Com Docker instalado, executar na raiz do repositório:
+Na raiz do projeto, em PowerShell ou Bash, executa no primeiro terminal:
 
-```bash
+```sh
 docker build -t wattcore-dev .
-docker run --name wattcore-dev --rm -it -v "$PWD:/workspace" wattcore-dev
+docker run --name wattcore-dev --rm -it -v "${PWD}:/workspace" wattcore-dev
 ```
 
-Dentro do contentor, executar `make` e `make test`. Para abrir outro terminal no **mesmo contentor**:
+Dentro do contentor, executa `make` e `make test`. Mantém esse terminal aberto. No segundo terminal do computador, entra no mesmo contentor para partilhar os FIFOs em `/tmp`:
 
-```bash
-docker exec -it wattcore-dev bash
+```sh
+docker exec -it -w /workspace wattcore-dev bash
 ```
 
-Os dois processos precisam de partilhar o mesmo `/tmp`. Não criar um contentor separado para cada executável. Em Windows, também é possível utilizar WSL2 com Ubuntu; em macOS, uma VM Ubuntu é outra opção.
+## Executar em dois terminais Linux
 
-## Compilação e execução
-
-Na raiz do repositório, executar:
-
-```bash
-make
-```
-
-### Iniciar o WattCore
-
-O sistema utiliza dois processos independentes, que devem ser executados no mesmo ambiente Linux.
-
-**Terminal 1 — Gestor de energia**
+**Terminal 1 — gestor.** Inicia o gestor primeiro e aguarda pelo painel.
 
 ```bash
 ./gestor_energia 1440
 ```
 
-O argumento `1440` corresponde ao fator de tempo utilizado no cálculo da energia simulada. É opcional e, quando omitido, assume o valor padrão.
-
-**Terminal 2 — Simulador**
+**Terminal 2 — simulador.** O exemplo cria três processos filhos.
 
 ```bash
 ./simulador_postos_carregamento 3
 ```
 
-O argumento `3` indica o número de postos de carregamento a simular.
+O simulador pode ficar silencioso. Acompanha os valores no primeiro terminal. Para terminar, usa Ctrl+C no simulador e depois no gestor. O gestor apresenta o total final e remove os dois FIFOs.
 
-### Encerramento
+| Opção | Comportamento |
+|---|---|
+| `./gestor_energia [--log] [fator]` | Fator positivo e finito, por omissão 1440. Um minuto real equivale a 24 horas simuladas com esse fator. |
+| `./gestor_energia --log 1440` | Imprime cada amostra e alerta. Para guardar o histórico, acrescenta `> wattcore.log 2>&1`. Usa apenas um gestor de cada vez. |
+| `./simulador_postos_carregamento N` | Aceita 1 a 128 postos. Usa pelo menos dois para observar alertas entre irmãos. |
 
-Para terminar a simulação:
+O painel mostra os cinco eventos mais recentes. A potência corresponde à soma das amostras recebidas na última janela de aproximadamente um segundo. Cada amostra representa um segundo real. A manutenção dura 45 segundos reais, independentemente do fator.
 
-1. Encerrar o simulador.
-2. Encerrar o gestor com `Ctrl+C`.
+## Código e testes
 
-O gestor trata da limpeza dos FIFOs utilizados, incluindo a recuperação de FIFOs antigos de execuções anteriores.
+| Módulo em `src/` | Responsabilidade |
+|---|---|
+| `simulador_postos_carregamento.c`, `simulador.c` | Argumentos, criação e recolha dos filhos |
+| `posto.c`, `memoria_partilhada.c`, `alertas.c` | Carregamentos, sincronização e eleição do emissor |
+| `gestor_energia.c`, `gestor.c`, `energia.c` | Argumentos, FIFOs, monitorização e cálculo da energia |
+| `interface.c` | Painel ANSI e modo de registo textual |
 
-Não executar duas instâncias do gestor em simultâneo.
-## Organização
+Os cabeçalhos estão em `include/`. Consulta as [decisões técnicas](docs/decisoes_tecnicas.md) e os [testes e resultados](docs/testes.md).
 
-| Módulo | Responsável | Função |
-|---|---|---|
-| `simulador_postos_carregamento.c`, `simulador.c` | I | Validação, processos e encerramento |
-| `posto.c` | I | Ciclo, potência, manutenção |
-| `memoria_partilhada.c` | I | Memória e sincronização |
-| `alertas.c` | I | Eventos e eleição por PID |
-| `gestor_energia.c`, `gestor.c` | Pedro | FIFOs, select, leitura e limpeza |
-| `energia.c` | Pedro | Conversão e acumulação de energia |
-| `common.h` | Ambos | Contrato IPC |
-| `Makefile`, CI e README | Pedro | Compilação e documentação de utilização |
-| `docs/`, `tests/` | Ambos | Decisões técnicas, testes e integração |
-
-## Desenvolvimento
-
-Criar branches `feat/simulador` (I) e `feat/gestor` (Pedro) a partir de `main`. Integrar por pull requests pequenas. Acordar alterações ao contrato IPC antes de modificar `common.h`. Documentar o motivo das decisões, as pré-condições de sincronização e os erros tratados.
-
-## Testes
-
-Para executar os testes automatizados do projeto:
-
-```bash
-make test
-```
-
-Os testes abrangem a validação de argumentos, o cálculo de energia e o funcionamento do gestor.
-Os testes funcionais estão planeados em [docs/testes.md](docs/testes.md). Consultar [docs/decisoes_tecnicas.md](docs/decisoes_tecnicas.md) antes de implementar os módulos.
-
-## Limpeza
-
-Para remover os artefactos de compilação:
-
-```bash
-make clean
-```
-
-Os recursos IPC são geridos pelos processos responsáveis pela sua criação. O gestor assegura a limpeza dos FIFOs, incluindo os que possam ter ficado de execuções anteriores.
+Executa `make test` com os dois programas parados, pois os testes utilizam os mesmos FIFOs. Usa `make clean` para remover os binários e a pasta de compilação.

@@ -18,8 +18,8 @@ typedef struct {
     size_t inicio, quantidade;
 } MemoriaPartilhada;
 
-/** I: criar mmap MAP_SHARED antes de fork e sem_init com pshared=1. */
+/** Íris: criar mmap MAP_SHARED antes de fork e sem_init com pshared=1. */
 MemoriaPartilhada *memoria_criar(size_t n);
-/** I: destruir apenas no pai depois de recolher todos os filhos. */
+/** Íris: destruir apenas no pai depois de recolher todos os filhos. */
 int memoria_destruir(MemoriaPartilhada *memoria);
 #endif

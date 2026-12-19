@@ -16,10 +16,16 @@ build/%.o: src/%.c
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
 -include $(GESTOR_OBJ:.o=.d) $(SIM_OBJ:.o=.d)
+# Os testes usam os mesmos FIFOs em /tmp e correm em sequência.
 test: all
 	sh tests/test_cli.sh
 	$(CC) $(CPPFLAGS) $(CFLAGS) tests/test_gestor.c src/gestor.c src/energia.c src/interface.c $(LDLIBS) -lm -o build/test_gestor
 	WATTCORE_LOG=1 ./build/test_gestor
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/test_alertas.c src/alertas.c src/memoria_partilhada.c $(LDLIBS) -o build/test_alertas
+	./build/test_alertas
+	python3 tests/test_simulador.py
+	python3 tests/test_painel.py
+	@echo "Todos os testes do WattCore passaram."
 clean:
 	rm -rf build $(GESTOR) $(SIMULADOR)
 
