@@ -5,7 +5,7 @@ Electric vehicle charging station simulation and monitoring system, developed in
 **Sistemas Operativos · Engenharia Informática · 2026/2027**  
 Autores: **I e Pedro**
 
-> Estado: esqueleto inicial. Compila e valida argumentos, mas os mecanismos IPC e a simulação ainda não estão implementados. Os executáveis devolvem erro explícito ao chegar aos módulos pendentes.
+> Estado: Projeto concluído. Os módulos previstos estão implementados, incluindo a comunicação IPC, a simulação dos postos de carregamento, a monitorização da potência e energia, a gestão de alertas e a limpeza dos recursos utilizados.
 
 ## Objetivo
 
@@ -57,22 +57,44 @@ docker exec -it wattcore-dev bash
 
 Os dois processos precisam de partilhar o mesmo `/tmp`. Não criar um contentor separado para cada executável. Em Windows, também é possível utilizar WSL2 com Ubuntu; em macOS, uma VM Ubuntu é outra opção.
 
-## Execução prevista
+## Compilação e execução
 
-Após implementar os módulos TODO, iniciar em dois terminais do mesmo Linux:
+Na raiz do repositório, executar:
 
 ```bash
-# Terminal 1 — gestor (fator opcional, padrão 1440)
+make
+```
+
+### Iniciar o WattCore
+
+O sistema utiliza dois processos independentes, que devem ser executados no mesmo ambiente Linux.
+
+**Terminal 1 — Gestor de energia**
+
+```bash
 ./gestor_energia 1440
 ```
 
+O argumento `1440` corresponde ao fator de tempo utilizado no cálculo da energia simulada. É opcional e, quando omitido, assume o valor padrão.
+
+**Terminal 2 — Simulador**
+
 ```bash
-# Terminal 2 — simulador com três postos
 ./simulador_postos_carregamento 3
 ```
 
-Encerrar primeiro o simulador e depois o gestor com Ctrl+C. O gestor deve remover `/tmp/pipe_carregamento` e `/tmp/pipe_alertas` ao encerrar normalmente. Não executar duas instâncias do gestor em simultâneo.
+O argumento `3` indica o número de postos de carregamento a simular.
 
+### Encerramento
+
+Para terminar a simulação:
+
+1. Encerrar o simulador.
+2. Encerrar o gestor com `Ctrl+C`.
+
+O gestor trata da limpeza dos FIFOs utilizados, incluindo a recuperação de FIFOs antigos de execuções anteriores.
+
+Não executar duas instâncias do gestor em simultâneo.
 ## Organização
 
 | Módulo | Responsável | Função |
@@ -93,8 +115,21 @@ Criar branches `feat/simulador` (I) e `feat/gestor` (Pedro) a partir de `main`. 
 
 ## Testes
 
-`make test` executa atualmente apenas testes de argumentos inválidos. Os testes funcionais estão planeados em [docs/testes.md](docs/testes.md). Consultar [docs/decisoes_tecnicas.md](docs/decisoes_tecnicas.md) antes de implementar os módulos.
+Para executar os testes automatizados do projeto:
+
+```bash
+make test
+```
+
+Os testes abrangem a validação de argumentos, o cálculo de energia e o funcionamento do gestor.
+Os testes funcionais estão planeados em [docs/testes.md](docs/testes.md). Consultar [docs/decisoes_tecnicas.md](docs/decisoes_tecnicas.md) antes de implementar os módulos.
 
 ## Limpeza
 
-`make clean` remove apenas os artefactos de compilação. A limpeza de recursos IPC é responsabilidade dos processos que os criaram.
+Para remover os artefactos de compilação:
+
+```bash
+make clean
+```
+
+Os recursos IPC são geridos pelos processos responsáveis pela sua criação. O gestor assegura a limpeza dos FIFOs, incluindo os que possam ter ficado de execuções anteriores.
